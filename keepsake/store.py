@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import subprocess
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -51,6 +52,32 @@ class Store:
             if (candidate / STORE_DIR / "index.json").is_file():
                 return cls(candidate)
         return None
+
+    @classmethod
+    def find_lost(cls, start: Path) -> "Store | None":
+        """The nearest project that uses keepsake but has no usable store.
+
+        Call it when `find` returns None. Signs, any one is enough: a
+        .keepsake/ folder without its index, project settings that run the
+        guard, or a store in the last git commit. The home folder's settings
+        do not count, because they cover every project, used or not."""
+        current = start.resolve()
+        folders = [current, *current.parents]
+        home = Path.home().resolve()
+        for folder in folders:
+            if (folder / STORE_DIR).is_dir() or (folder != home and wired_events(folder)):
+                return cls(folder)
+        top = next((f for f in folders if (f / ".git").exists()), None)
+        if top is None:
+            return None
+        inside = folders[: folders.index(top) + 1]
+        names = {(f / STORE_DIR / "index.json").relative_to(top).as_posix(): f for f in inside}
+        committed = _in_last_commit(top, list(names))
+        return next((cls(f) for name, f in names.items() if name in committed), None)
+
+    def committed(self) -> bool:
+        """Whether git can bring the store back."""
+        return bool(_in_last_commit(self.root, [f"{STORE_DIR}/index.json"], full_tree=False))
 
     @property
     def initialised(self) -> bool:
@@ -172,6 +199,30 @@ class Store:
         path = rejected / name
         path.write_text(diff_text, "utf-8")
         return path
+
+
+def wired_events(root: Path) -> set[str]:
+    """Hook events that run the guard in this folder's Claude Code settings."""
+    wired: set[str] = set()
+    for name in ("settings.json", "settings.local.json"):
+        try:
+            hooks = json.loads((root / ".claude" / name).read_text("utf-8")).get("hooks", {})
+        except (OSError, ValueError, AttributeError):
+            continue
+        for event, groups in (hooks.items() if isinstance(hooks, dict) else []):
+            if "keepsake guard" in json.dumps(groups):
+                wired.add(event)
+    return wired
+
+
+def _in_last_commit(folder: Path, names: list[str], full_tree: bool = True) -> set[str]:
+    """Which of `names` the last commit holds; none without git or a commit."""
+    command = ["git", "ls-tree", "-z", "--name-only", *(["--full-tree"] if full_tree else []), "HEAD", "--", *names]
+    try:
+        done = subprocess.run(command, cwd=folder, capture_output=True, timeout=5)
+    except (OSError, subprocess.SubprocessError):
+        return set()
+    return set(done.stdout.decode("utf-8", "replace").split("\0")) - {""}
 
 
 def _now() -> str:

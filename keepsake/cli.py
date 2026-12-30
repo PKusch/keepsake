@@ -13,7 +13,7 @@ from . import __version__
 from .patterns import canonical, discover, display_path
 from .report import check, check_one, render, render_file, summary_lines, to_json
 from .scan import rank, scan_text
-from .store import Store
+from .store import Store, wired_events
 
 EXIT_CLEAN = 0
 EXIT_CHANGED = 1
@@ -30,9 +30,23 @@ def _root(args) -> Path:
 def _store_or_fail(args) -> Store:
     store = Store.find(_root(args))
     if store is None:
+        lost = Store.find_lost(_root(args))
+        if lost is not None:
+            print(f"keepsake: {_lost_message(lost)}", file=sys.stderr)
+            raise SystemExit(EXIT_ERROR)
         print("keepsake: no approved memory here. Run `keepsake init` first.", file=sys.stderr)
         raise SystemExit(EXIT_ERROR)
     return store
+
+
+def _lost_message(store: Store) -> str:
+    """What is wrong when the store is gone, and how a person puts it right."""
+    if store.committed():
+        fix = "git still has them: `git restore --source=HEAD --staged --worktree .keepsake` there brings them back"
+    else:
+        fix = "read the memory files first, then run `keepsake init` there, which approves them as they are now"
+    return (f"the record of approved memory is missing from {store.dir}, so nothing is being held "
+            f"and memory changes take effect unseen. To put it right, {fix}.")
 
 
 def cmd_init(args) -> int:
@@ -84,16 +98,7 @@ def missing_hook_events(root: Path) -> list[str]:
     """Events the keepsake guard is not wired to, when it is wired to some.
     Settings written before 17 November 2026 have PostToolUse only, so they
     miss the session-start hold and the block on self-approval, silently."""
-    wired: set[str] = set()
-    for name in ("settings.json", "settings.local.json"):
-        path = root / ".claude" / name
-        try:
-            hooks = json.loads(path.read_text("utf-8")).get("hooks", {})
-        except (OSError, ValueError, AttributeError):
-            continue
-        for event, groups in (hooks.items() if isinstance(hooks, dict) else []):
-            if "keepsake guard" in json.dumps(groups):
-                wired.add(event)
+    wired = wired_events(root)
     return [e for e in HOOK_EVENTS if e not in wired] if wired else []
 
 
@@ -212,6 +217,9 @@ def cmd_status(args) -> int:
     """One line, for a shell prompt or a script."""
     store = Store.find(_root(args))
     if store is None:
+        if Store.find_lost(_root(args)) is not None:
+            print("memory: records missing")
+            return EXIT_LOUD
         print("memory: not watched")
         return EXIT_CLEAN
     report = check(store)
@@ -334,6 +342,19 @@ def _refuse_self_approval(payload: dict, tool_input: dict) -> int:
     return EXIT_LOUD
 
 
+def _report_lost(payload: dict, lost: Store | None) -> int:
+    """No store: quiet where keepsake was never used, loud where it is gone."""
+    if lost is None:
+        return EXIT_CLEAN
+    message = (f"keepsake cannot guard this project: {_lost_message(lost)} "
+               "Do not do this yourself: tell the person, because only they can approve memory.")
+    if payload.get("hook_event_name") == "SessionStart":
+        print(message)  # stdout is what reaches the agent at session start
+        return EXIT_CLEAN
+    print(message, file=sys.stderr)
+    return EXIT_LOUD
+
+
 def cmd_guard(args) -> int:
     """Hook mode. Reads the tool call from stdin, holds any memory write."""
     try:
@@ -356,14 +377,14 @@ def cmd_guard(args) -> int:
             path = cwd / path
         store = Store.find(cwd) or Store.find(path.parent)
         if store is None:
-            return EXIT_CLEAN
+            return _report_lost(payload, Store.find_lost(cwd) or Store.find_lost(path.parent))
         f = check_one(store, path)
         reports = [f] if f is not None and f.changed else []
     else:
         # A shell command (echo >> CLAUDE.md) names no file, so look at all of them.
         store = Store.find(cwd)
         if store is None:
-            return EXIT_CLEAN
+            return _report_lost(payload, Store.find_lost(cwd))
         reports = check(store).changed
     held = []
     for f in reports:

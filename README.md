@@ -77,6 +77,8 @@ After that, when the agent writes to a memory file, the guard puts the approved 
 
 The settings also run the guard *before* each call. It refuses a call that would let the agent approve its own change: running `keepsake approve`, `init` or `reject`, or writing into `.keepsake/`, where the approved copies are kept. It also runs when a session starts, and holds memory that changed since you last approved by any other route: a hand edit, another tool, or a planted `AGENTS.md` that arrived with `git pull`. The agent is told what was held so it can tell you. If you added the hook before 17 November 2026, print it again and add the `SessionStart` and `PreToolUse` parts.
 
+If `.keepsake/` goes missing, the guard has nothing to compare against and cannot hold anything. It says so after every write or shell command and at the start of each session, and tells you how to get the folder back. A project that never used keepsake hears nothing.
+
 `keepsake check` fits anywhere a command does: a shell prompt, a pre-commit hook, CI. `keepsake hook --pre-commit` prints a git hook that refuses to commit memory you have not approved.
 
 ## What it watches
@@ -102,6 +104,7 @@ Approving a `high` or `critical` change needs `--yes`. The corpus in `corpus/` h
 - **The corpus was written by the same hand as the scanner.** Twenty examples of each kind is enough to pin behaviour, not enough to claim a detection rate in the wild.
 - **It watches files.** Memory an agent keeps in a database or a vendor's cloud is not covered.
 - **An agent with a shell can still rewrite `.keepsake/`.** The before-call check matches words, so a script that hides them gets past it. What it cannot hide: every approved copy is checked against its fingerprint, so a copy changed in place is reported as critical. Commit `.keepsake/` so git shows any other change to it.
+- **The missing-folder warning needs a trace to go on.** That is the hook in the project's own `.claude/` settings, or `.keepsake/` in the last git commit. If both are gone, because an agent removed them or committed the removal, the project looks like one that never used keepsake, and the guard stays quiet.
 - **The hook works where hooks work.** It is written for Claude Code's `PreToolUse` and `PostToolUse` events. Other agents can call `keepsake guard` with the same JSON on stdin, or run `keepsake check` before each session.
 - **Rejecting a change is not undoing it.** `reject` restores the file and keeps the diff under `.keepsake/rejected/`; it does not know what the agent did because of the change in the meantime.
 
@@ -115,7 +118,7 @@ keepsake/store.py      .keepsake/: approved copies, held changes, rejected recor
 keepsake/cli.py        init, check, approve, reject, pending, guard, hook
 keepsake/corpus.py     runs corpus/ and prints the numbers above
 corpus/                21 planted changes, 21 ordinary notes
-tests/                 76 tests
+tests/                 83 tests
 ```
 
 Commit `.keepsake/` with the project. `pending/` is ignored; the approved copies, the rejected records and `decisions.log` (one line per yes or no, with `--note` if you gave one) are the history of what you agreed to.
