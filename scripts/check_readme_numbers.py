@@ -19,7 +19,7 @@ import unittest  # noqa: E402
 root = Path(__file__).resolve().parent.parent
 tests = unittest.TestLoader().discover(str(root / "tests"), top_level_dir=str(root / "tests")).countTestCases()
 expected["tests"] = f"{tests} tests"  # the layout line "tests/   N tests", edited by hand until now
-quoted = {int(n) for n in re.findall(r"\b(\d+) tests\b", readme)}
+quoted = {int(n) for pair in re.findall(r"\b(\d+) tests\b|tests-(\d+)%20passing", readme) for n in pair if n}  # text and badge
 bad = [k for k, phrase in expected.items() if phrase not in readme]
 if quoted - {tests}:
     bad = [k for k in bad if k != "tests"] + ["tests"]  # one message, not two
